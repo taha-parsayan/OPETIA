@@ -72,10 +72,17 @@ class ROIpanel:
     def _measurement_variables(self):
         # need to keep them seperate so that I can restart them whenever needed.
         # everytime the prcess btn is pushed, these need to be reset.
+
+        # Volume
         self.MRI_cortical_volume = pd.DataFrame(columns=["ROI", "volume"])
         self.MRI_subcortical_volume = pd.DataFrame(columns=["ROI", "volume"])
+        # SUV
+        self.PET_cortical_SUV = pd.DataFrame(columns=["ROI", "SUV min", "SUV mean", "SUV max"])
+        self.PET_subcortical_SUV = pd.DataFrame(columns=["ROI", "SUV min", "SUV mean", "SUV max"])
+        # SUVR
         self.PET_cortical_SUVR = pd.DataFrame(columns=["ROI", "SUVR min", "SUVR mean", "SUVR max"])
         self.PET_subcortical_SUVR = pd.DataFrame(columns=["ROI", "SUVR min", "SUVR mean", "SUVR max"])
+        # All
         self.all_measurements = pd.DataFrame()
 
     # -------------------------------
@@ -283,7 +290,7 @@ class ROIpanel:
 
         # Calculate SUVR from PET
         if self.var_check_analyze_PET.get():
-            self.log("\nCalculating SUVR from PET image...")
+            self.log("\nCalculating SUV & SUVR from PET image...")
 
             # Cortical
             dir = os.path.join(self.var_output_path.get(), "PET_Cortical_ROIs")
@@ -291,12 +298,15 @@ class ROIpanel:
             try:
                 for i in range(1, 97):
                     image = os.path.join(dir, f"{str(i)}.nii.gz")
-                    SUVR_min, SUVR_mean, SUVR_max = ipf.calculate_suvr(image, refrence_ROI, self.var_input_path.get())
+                    SUV_min, SUV_mean, SUV_max, SUVR_min, SUVR_mean, SUVR_max, ref_mean = ipf.calculate_suvr(image, refrence_ROI, self.var_input_path.get())
+                    self.PET_cortical_SUV.loc[i-1, "SUV min"] = SUV_min # i-1 because daframe index begins with 0
+                    self.PET_cortical_SUV.loc[i-1, "SUV mean"] = SUV_mean # i-1 because daframe index begins with 0
+                    self.PET_cortical_SUV.loc[i-1, "SUV max"] = SUV_max # i-1 because daframe index begins with 0
                     self.PET_cortical_SUVR.loc[i-1, "SUVR min"] = SUVR_min # i-1 because daframe index begins with 0
                     self.PET_cortical_SUVR.loc[i-1, "SUVR mean"] = SUVR_mean # i-1 because daframe index begins with 0
                     self.PET_cortical_SUVR.loc[i-1, "SUVR max"] = SUVR_max # i-1 because daframe index begins with 0
             except Exception as e:
-                self.log(f"Error in calculating cortical SUVR:\n{e}")
+                self.log(f"Error in calculating cortical SUV & SUVR:\n{e}")
                 return
             # Subcortical
             dir = os.path.join(self.var_output_path.get(), "PET_Subcortical_ROIs")
@@ -304,15 +314,21 @@ class ROIpanel:
             try:
                 for i in range(1, 20):
                     image = os.path.join(dir, f"{str(i)}.nii.gz")
-                    SUVR_min, SUVR_mean, SUVR_max = ipf.calculate_suvr(image, refrence_ROI, self.var_input_path.get())
+                    SUV_min, SUV_mean, SUV_max, SUVR_min, SUVR_mean, SUVR_max, ref_mean = ipf.calculate_suvr(image, refrence_ROI, self.var_input_path.get())
+                    self.PET_subcortical_SUV.loc[i-1, "SUV min"] = SUV_min # i-1 because daframe index begins with 0
+                    self.PET_subcortical_SUV.loc[i-1, "SUV mean"] = SUV_mean # i-1 because daframe index begins with 0
+                    self.PET_subcortical_SUV.loc[i-1, "SUV max"] = SUV_max # i-1 because daframe index begins with 0
                     self.PET_subcortical_SUVR.loc[i-1, "SUVR min"] = SUVR_min # i-1 because daframe index begins with 0
                     self.PET_subcortical_SUVR.loc[i-1, "SUVR mean"] = SUVR_mean # i-1 because daframe index begins with 0
                     self.PET_subcortical_SUVR.loc[i-1, "SUVR max"] = SUVR_max # i-1 because daframe index begins with 0
             except Exception as e:
-                self.log(f"Error in calculating cortical SUVR:\n{e}")
+                self.log(f"Error in calculating cortical SUV & SUVR:\n{e}")
                 return
             
-            self.log("SUVR calculation completed successfully.")
+            self.log(f"- Reference region: {refrence_ROI}") 
+            self.log("- Reference region mean SUV: {:.4f}".format(ref_mean))
+
+            self.log("SUV & SUVR calculation completed successfully.")
 
         # Save the measurements
         self.log("\nSaving the measurements...")
@@ -329,19 +345,23 @@ class ROIpanel:
         # Add ROI names to the dataframes
         self.MRI_cortical_volume["ROI"] = cortical_ROI_names
         self.MRI_subcortical_volume["ROI"] = subcortical_ROI_names
+        self.PET_cortical_SUV["ROI"] = cortical_ROI_names
+        self.PET_subcortical_SUV["ROI"] = subcortical_ROI_names
         self.PET_cortical_SUVR["ROI"] = cortical_ROI_names
         self.PET_subcortical_SUVR["ROI"] = subcortical_ROI_names
 
         # Concat cortical and subcortical as one row
         all_vol = pd.concat([self.MRI_cortical_volume, self.MRI_subcortical_volume], ignore_index=True)
+        all_suv = pd.concat([self.PET_cortical_SUV, self.PET_subcortical_SUV], ignore_index=True)
         all_suvr = pd.concat([self.PET_cortical_SUVR, self.PET_subcortical_SUVR], ignore_index=True)
         
         if self.var_check_analyze_MRI.get():
             self.all_measurements = all_vol.copy()
             if self.var_check_analyze_PET.get():
-                self.all_measurements = pd.merge(all_vol, all_suvr, on="ROI", how="left")
+                self.all_measurements = pd.merge(all_vol, all_suv, on="ROI", how="left") # pd.merge only works with 2 dataframes at a time
+                self.all_measurements = pd.merge(self.all_measurements, all_suvr, on="ROI", how="left") # second merge
         elif self.var_check_analyze_PET.get():
-            self.all_measurements = all_suvr.copy()
+            self.all_measurements = pd.merge(all_suv, all_suvr, on="ROI", how="left")
         else:
             self.all_measurements = pd.DataFrame()
 

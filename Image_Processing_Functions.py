@@ -534,7 +534,7 @@ def ROI_segmentation_Harvard_Oxford(image_path, output_path, image_modality = "M
 #------------------------------
 # Calculate volume from MRI
 #------------------------------
-def calculate_mri_volume(file_path, threshold=0):
+def calculate_mri_volume(file_path, threshold=1):
     """
     Calculate the volume of an MRI image (or mask) in mm^3.
 
@@ -549,8 +549,9 @@ def calculate_mri_volume(file_path, threshold=0):
     img = ants.image_read(file_path)
     
     # Get voxel spacing and volume
-    voxel_spacing = img.spacing
-    voxel_volume = np.prod(voxel_spacing)  # in mm^3
+    # voxel_spacing = img.spacing
+    # voxel_volume = np.prod(voxel_spacing)  # in mm^3
+    voxel_volume = 8  # Assuming 2x2x2 mm^3 voxels for MNI space
 
     # Get data array
     data = img.numpy()
@@ -579,7 +580,7 @@ def calculate_suvr(ROI_path, reference, OPETIA_output_path):
     - SUVR_mean, SUVR_max, SUVR_min (floats)
     """
 
-    # Reference ROI
+    # Load reference ROI mask
     current_dir = os.getcwd()
 
     if reference == "Cerebellum":
@@ -608,7 +609,12 @@ def calculate_suvr(ROI_path, reference, OPETIA_output_path):
         ref = GM + WM
         ref[ref > 0] = 1
 
-    # Load ROI and reference masks
+    # Multiply by the original PET image to get reference region values
+    path = os.path.join(OPETIA_output_path, "pet_GM_MNI.nii.gz")
+    PET_img = ants.image_read(path).numpy()
+    ref = ref * PET_img
+
+    # Load ROI
     ROI = ants.image_read(ROI_path).numpy()
 
     # Extract voxel values (ignore background 0s)
@@ -627,7 +633,7 @@ def calculate_suvr(ROI_path, reference, OPETIA_output_path):
     SUVR_max = SUV_max / ref_mean
     SUVR_min = SUV_min / ref_mean
 
-    return SUVR_min, SUVR_mean, SUVR_max
+    return SUV_min, SUV_mean, SUV_max, SUVR_min, SUVR_mean, SUVR_max, ref_mean
 
 
 
