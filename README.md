@@ -89,4 +89,4 @@ python OPETIA.py
 ## Citation
 Please cite the following paper:
 
-[PETIA publication](https://www.sciencedirect.com/science/article/pii/S1053811925002812)
+[OPETIA publication](https://www.sciencedirect.com/science/article/pii/S1053811925002812)
