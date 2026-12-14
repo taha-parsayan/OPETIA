@@ -27,7 +27,11 @@ def skull_strip(img_address, output_brain_address, output_mask_address, modality
 
     # Brain extraction
     # Modalities: "t1", "t2", "flair"
-    brain_mask = antspynet.brain_extraction(img, modality)
+    # brain_extraction returns a probability map (0-1); binarize it so the mask
+    # has a hard edge (Atropos truncates non-binary masks, and soft edges leave
+    # faint non-brain tissue that hurts registration)
+    brain_probability = antspynet.brain_extraction(img, modality)
+    brain_mask = ants.threshold_image(brain_probability, 0.5, 2, 1, 0)
     img_brain = img * brain_mask
 
     # Save skull-stripped image
@@ -58,6 +62,22 @@ def tissue_segmentation(img_address, brain_mask_address, output_address):
 
     ants.image_write(seg['segmentation'], output_address)
     return seg['segmentation']
+
+
+#------------------------------
+# Six-tissue segmentation using ANTsPyNet Deep Atropos (T1 only)
+#------------------------------
+def deep_tissue_segmentation(img_address, output_address):
+    """
+    Segments a raw T1 image into 6 tissues with ANTsPyNet deep_atropos.
+    Labels: 1=CSF, 2=GM, 3=WM, 4=deep GM, 5=brain stem, 6=cerebellum.
+    Atropos (3 classes) labels deep gray matter mostly as WM, so this is used
+    to measure deep gray matter volumes.
+    """
+    img = ants.image_read(img_address)
+    result = antspynet.deep_atropos(img, do_preprocessing=True)
+    seg = result["segmentation_image"] if isinstance(result, dict) else result[0]
+    ants.image_write(seg, output_address)
 
 
 #------------------------------
@@ -218,10 +238,22 @@ def register_to_MNI(img_address, output_image_address, registration_type="SyN", 
     current_dir = os.getcwd()
     MNI = ants.image_read(os.path.join(current_dir, "Templates/MNI152_T1_2mm_brain.nii.gz"))
 
+    # ANTsPy's default SyN iterations (40, 20, 0) skip the full-resolution level
+    # and leave enlarged ventricles unregistered.
+    # "SyN" runs ANTs' standard recipe (antsRegistrationSyN[s]: rigid + affine +
+    # SyN with a CC metric), which registers enlarged ventricles much better.
+    extra_args = {}
+    ants_type = registration_type
+    if registration_type == "SyN":
+        ants_type = "antsRegistrationSyN[s]"
+    elif registration_type in nonlinear_types:
+        extra_args["reg_iterations"] = (100, 70, 50, 20)
+
     reg = ants.registration(
         fixed=MNI,
         moving=img,
-        type_of_transform=registration_type
+        type_of_transform=ants_type,
+        **extra_args
     )
 
     # Save warped image
@@ -249,6 +281,10 @@ def register_to_MNI(img_address, output_image_address, registration_type="SyN", 
 
             shutil.copy(warp_transform, warp_out)
             shutil.copy(affine_transform, affine_out)
+
+            # Inverse warp (MNI -> native), used to bring atlas ROIs to native space
+            inverse_warp = [t for t in reg['invtransforms'] if t.endswith("InverseWarp.nii.gz")][0]
+            shutil.copy(inverse_warp, os.path.join(output_folder, "native_to_mni_1InverseWarp.nii.gz"))
 
 #------------------------------
 # Apply Transform to Image
@@ -489,7 +525,11 @@ def plot_3_images_overlay(img1_path, img2_path, img3_path, title, num_slices=30)
 #------------------------------
 # Segmentation of ROIs - Harvard-Oxford Atlas
 #------------------------------
-def ROI_segmentation_Harvard_Oxford(image_path, output_path, image_modality = "MRI"):
+# Subcortical ROI numbers that are cerebral cortex; every other subcortical ROI
+# (deep gray matter, brain stem, ventricles) is not captured by the Atropos GM mask.
+CORTEX_SUBCORTICAL_ROIS = (1, 11)
+
+def ROI_segmentation_Harvard_Oxford(image_path, output_path, image_modality = "MRI", deep_image_path=None):
     """
     Applying Harvard-Oxford atlas ROI masks into an image
 
@@ -497,6 +537,9 @@ def ROI_segmentation_Harvard_Oxford(image_path, output_path, image_modality = "M
     - image: MRI Gray Matter or PET Gray Matter
     - output_path: ROI_Analysis
     - image_modality: MRI or PET
+    - deep_image_path: optional image used for the subcortical ROIs other than
+      cerebral cortex (e.g. full-brain PET), since Atropos labels deep gray
+      matter mostly as white matter
     """
 
     current_dir = os.getcwd()
@@ -506,7 +549,8 @@ def ROI_segmentation_Harvard_Oxford(image_path, output_path, image_modality = "M
 
     # Read the image
     image = ants.image_read(image_path)
-    
+    deep_image = ants.image_read(deep_image_path) if deep_image_path else image
+
     # Applying subcortical masks
     for i in range(1, 20):
         pattern = os.path.join(subcortical_ROIs_dir, f"{i}_*.nii.gz")
@@ -515,7 +559,8 @@ def ROI_segmentation_Harvard_Oxford(image_path, output_path, image_modality = "M
             raise FileNotFoundError(f"No ROI mask found for pattern: {pattern}")
         roi_path = matches[0]
         ROI_mask = ants.image_read(roi_path) # ROI mask from atlas
-        ROI = image * ROI_mask # ROI
+        source = image if i in CORTEX_SUBCORTICAL_ROIS else deep_image
+        ROI = source * ROI_mask # ROI
         out_path = os.path.join(output_path, f"{image_modality}_Subcortical_ROIs", f"{i}.nii.gz")
         ants.image_write(ROI, out_path)
 
@@ -566,6 +611,113 @@ def calculate_mri_volume(file_path, threshold=1):
 
 
 #------------------------------
+# Full-brain PET in MNI space
+#------------------------------
+def final_PET_MNI_path(OPETIA_output_path):
+    """
+    The MNI-space PET the GM image was made from: the smoothed one if smoothing
+    was applied in the PET panel, otherwise the unsmoothed one.
+    """
+    smooth_path = os.path.join(OPETIA_output_path, "pet_coreg_brain_MNI_smooth.nii.gz")
+    unsmooth_path = os.path.join(OPETIA_output_path, "pet_coreg_brain_MNI.nii.gz")
+    return smooth_path if os.path.exists(smooth_path) else unsmooth_path
+
+
+def brain_mask_MNI(OPETIA_output_path, tissues=("GM", "WM", "CSF")):
+    """Segmented brain (the given tissues) in MNI space, as a boolean array."""
+    brain = None
+    for tissue in tissues:
+        m = ants.image_read(os.path.join(OPETIA_output_path, f"Mask_t1_{tissue}_MNI.nii.gz")).numpy() > 0
+        brain = m if brain is None else (brain | m)
+    return brain
+
+
+def make_brain_PET_MNI(OPETIA_output_path, output_path):
+    """
+    Save the full-brain MNI PET restricted to brain tissue (GM or WM), so
+    smoothing spill-over into background voxels and ventricle CSF (no uptake)
+    is not counted in the deep gray matter ROIs.
+    """
+    pet = ants.image_read(final_PET_MNI_path(OPETIA_output_path))
+    brain = brain_mask_MNI(OPETIA_output_path, tissues=("GM", "WM"))
+    ants.image_write(pet.new_image_like(pet.numpy() * brain), output_path)
+
+
+#------------------------------
+# ROI volumes in native space
+#------------------------------
+# Tissue used to measure each subcortical ROI's volume (deep_atropos labels),
+# by OPETIA subcortical ROI number. Cerebral cortex (1, 11) uses the Atropos GM.
+DEEP_ATROPOS_TISSUE = {
+    2: (1,), 12: (1,),                     # lateral ventricles: CSF
+    3: (4,), 13: (4,),                     # thalamus: deep GM
+    4: (4,), 14: (4,),                     # caudate
+    5: (4,), 15: (4,),                     # putamen
+    6: (4,), 16: (4,),                     # pallidum
+    10: (4,), 19: (4,),                    # accumbens
+    8: (2, 4), 17: (2, 4),                 # hippocampus: GM or deep GM
+    9: (2, 4), 18: (2, 4),                 # amygdala
+    7: (5,),                               # brain stem
+}
+
+def native_ROI_volumes(OPETIA_output_path, image_modality="t1"):
+    """
+    Volume (mm^3) of every ROI in the subject's native space.
+
+    Each atlas ROI is warped from MNI to native space with the inverse of the
+    MRI registration, then intersected with a tissue mask:
+    - cortical ROIs and cerebral cortex: Atropos GM (Mask_<mod>_GM_native)
+    - other subcortical ROIs: the deep_atropos tissue in DEEP_ATROPOS_TISSUE
+      (NaN if the deep_atropos segmentation is not available)
+
+    Returns (cortical_volumes[96], subcortical_volumes[19]).
+    """
+    current_dir = os.getcwd()
+    out = OPETIA_output_path
+
+    native = ants.image_read(os.path.join(out, f"{image_modality}_brain.nii.gz"))
+    voxel_volume = float(np.prod(native.spacing))
+
+    affine = os.path.join(out, "native_to_mni_0GenericAffine.mat")
+    inverse_warp = os.path.join(out, "native_to_mni_1InverseWarp.nii.gz")
+    if os.path.exists(os.path.join(out, "native_to_mni_1Warp.nii.gz")):
+        if not os.path.exists(inverse_warp):
+            raise FileNotFoundError("native_to_mni_1InverseWarp.nii.gz not found: re-run the MRI image processing.")
+        transforms, invert = [affine, inverse_warp], [True, False]
+    else:
+        transforms, invert = [affine], [True]
+
+    def to_native(mask_path):
+        mask = ants.image_read(mask_path)
+        warped = ants.apply_transforms(fixed=native, moving=mask, transformlist=transforms,
+                                       whichtoinvert=invert, interpolator="genericLabel")
+        return warped.numpy() > 0
+
+    GM = ants.image_read(os.path.join(out, f"Mask_{image_modality}_GM_native.nii.gz")).numpy() > 0
+    deep_path = os.path.join(out, f"{image_modality}_deep_atropos.nii.gz")
+    deep = ants.image_read(deep_path).numpy() if os.path.exists(deep_path) else None
+
+    cortical = []
+    for i in range(1, 97):
+        roi = to_native(os.path.join(current_dir, "atlas_cortical", f"{i}.nii.gz"))
+        cortical.append(float((roi & GM).sum() * voxel_volume))
+
+    subcortical = []
+    for i in range(1, 20):
+        roi = to_native(glob.glob(os.path.join(current_dir, "atlas_subcortical", f"{i}_*.nii.gz"))[0])
+        if i in CORTEX_SUBCORTICAL_ROIS:
+            tissue = GM
+        elif deep is not None:
+            tissue = np.isin(deep, DEEP_ATROPOS_TISSUE[i])
+        else:
+            subcortical.append(float("nan"))
+            continue
+        subcortical.append(float((roi & tissue).sum() * voxel_volume))
+
+    return cortical, subcortical
+
+
+#------------------------------
 # Calculate SUVR from PET
 #------------------------------
 def calculate_suvr(ROI_path, reference, OPETIA_output_path):
@@ -609,17 +761,26 @@ def calculate_suvr(ROI_path, reference, OPETIA_output_path):
         ref = GM + WM
         ref[ref > 0] = 1
 
-    # Multiply by the original PET image to get reference region values
-    path = os.path.join(OPETIA_output_path, "pet_GM_MNI.nii.gz")
-    PET_img = ants.image_read(path).numpy()
-    ref = ref * PET_img
+    else:
+        raise ValueError(f"Unknown SUVR reference region: {reference}")
+
+    # Reference values come from the full-brain PET in MNI space, not the GM-only
+    # PET (pet_GM_MNI), otherwise WM / Pons / Whole Brain references are empty or
+    # reduced to GM. Use the same smoothing state as the ROIs: the smoothed image
+    # if smoothing was applied in the PET panel, else the unsmoothed one.
+    PET_img = ants.image_read(final_PET_MNI_path(OPETIA_output_path)).numpy()
 
     # Load ROI
     ROI = ants.image_read(ROI_path).numpy()
 
     # Extract voxel values (ignore background 0s)
     ROI_data = ROI[ROI > 0]
-    ref_data = ref[ref > 0]
+    # Keep only reference voxels inside the segmented brain (GM, WM or CSF), so
+    # smoothing spill-over into background voxels does not lower the reference.
+    brain = brain_mask_MNI(OPETIA_output_path)
+    ref_data = PET_img[(ref > 0) & brain & (PET_img > 0)]
+    if ref_data.size == 0:
+        raise ValueError(f"Reference region '{reference}' contains no PET voxels.")
 
     # Calculate SUV values
     SUV_mean = float(np.mean(ROI_data))

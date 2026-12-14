@@ -258,6 +258,19 @@ class MRIPanel:
             self.log(f"Error during tissue segmentation:\n{e}")
             return
 
+        # Six-tissue segmentation (deep gray matter, brain stem) for ROI volumes
+        if self.mri_modality == "t1":
+            self.log("\nDeep gray matter segmentation (Deep Atropos)...")
+            try:
+                ipf.deep_tissue_segmentation(self.var_mri_path.get(),
+                    os.path.join(self.var_output_path.get(), f"{self.mri_modality}_deep_atropos.nii.gz"))
+                self.log("Deep gray matter segmentation completed successfully.")
+            except Exception as e:
+                self.log(f"Error during deep gray matter segmentation:\n{e}")
+                return
+        else:
+            self.log("\nDeep gray matter segmentation is only available for T1; deep ROI volumes will be empty.")
+
         # Registration to MNI
         self.log("\nImage registration to MNI152 space...")
         try:

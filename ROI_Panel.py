@@ -252,10 +252,15 @@ class ROIpanel:
             self.log("\nSegmentation of ROIs from the PET image...")
             try:
                 image = os.path.join(self.var_input_path.get(), "pet_GM_MNI.nii.gz")
+                # Deep gray matter is mostly labelled WM by Atropos, so the subcortical
+                # ROIs (except cerebral cortex) are measured on the full-brain PET
+                brain_PET = os.path.join(self.var_output_path.get(), "pet_brain_MNI.nii.gz")
+                ipf.make_brain_PET_MNI(self.var_input_path.get(), brain_PET)
                 ipf.ROI_segmentation_Harvard_Oxford(
                     image,
                     self.var_output_path.get(),
-                    "PET")
+                    "PET",
+                    deep_image_path=brain_PET)
                 self.log("Image segmentation completed.")
             except Exception as e:
                 self.log(f"\nError in ROI segmentation:\n{e}")
@@ -265,23 +270,14 @@ class ROIpanel:
         if self.var_check_analyze_MRI.get():
             self.log("\nCalculating volume in mm3 from MRI image...")
 
-            # Cortical
+            # Volumes are measured in native space: atlas ROIs are warped back to the
+            # subject's T1 and intersected with GM (cortex) or Deep Atropos tissue (deep ROIs)
             try:
-                dir = os.path.join(self.var_output_path.get(), "MRI_Cortical_ROIs")
-                for i in range(1, 97): # 96 ROIs
-                    image = os.path.join(dir, f"{str(i)}.nii.gz")
-                    volume = ipf.calculate_mri_volume(image)
-                    self.MRI_cortical_volume.loc[i-1, "volume"] = volume # i-1 because daframe index begins with 0
-            except Exception as e:
-                self.log(f"Error in calculating the volume from MRI image:\n{e}")
-                return
-            # Subcortical
-            try:
-                dir = os.path.join(self.var_output_path.get(), "MRI_Subcortical_ROIs")
-                for i in range(1, 20): #19 ROIs
-                    image = os.path.join(dir, f"{str(i)}.nii.gz")
-                    volume = ipf.calculate_mri_volume(image)
-                    self.MRI_subcortical_volume.loc[i-1, "volume"] = volume # i-1 because daframe index begins with 0
+                cortical, subcortical = ipf.native_ROI_volumes(self.var_input_path.get())
+                for i, volume in enumerate(cortical):  # 96 ROIs
+                    self.MRI_cortical_volume.loc[i, "volume"] = volume
+                for i, volume in enumerate(subcortical):  # 19 ROIs
+                    self.MRI_subcortical_volume.loc[i, "volume"] = volume
             except Exception as e:
                 self.log(f"Error in calculating the volume from MRI image:\n{e}")
                 return

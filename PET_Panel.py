@@ -129,8 +129,7 @@ class PETPanel:
 
         ctk.CTkCheckBox(frame4,
                         text="Gaussian smoothing with FWHM of",
-                        variable=self.var_check_smooth,
-                        command=self.var_check_smooth).grid(row=0, column=0, sticky="w", padx=5, pady=5)
+                        variable=self.var_check_smooth).grid(row=0, column=0, sticky="w", padx=5, pady=5)
 
         ctk.CTkEntry(frame4, textvariable=self.var_smooth_FWHM, width=40).grid(row=0, column=1, sticky="w", padx=5, pady=5)
         ctk.CTkLabel(frame4, text="mm").grid(row=0, column=2, sticky="w", padx=5, pady=5)
@@ -266,21 +265,29 @@ class PETPanel:
             self.log(f"Error during skull stripping:\n{e}")
             return
 
-        # Smoothing the image in native space
-        self.log("\nSmoothing the image in native space...")
+        # Smoothing the image in native space (optional, from the checkbox)
+        do_smooth = self.var_check_smooth.get()
         input_image = os.path.join(self.var_output_path.get(), "pet_coreg_brain.nii.gz")
         output_image = os.path.join(self.var_output_path.get(), "pet_coreg_brain_smooth.nii.gz")
-        fwhm = self.var_smooth_FWHM.get()
-        try:
-            ipf.smooth_image(input_image, output_image, fwhm)
-            self.log("Smoothing completed successfully.")
-        except Exception as e:
-            self.log(f"Error during smoothing in native space:\n{e}")
-            return
+        if do_smooth:
+            self.log("\nSmoothing the image in native space...")
+            fwhm = self.var_smooth_FWHM.get()
+            try:
+                ipf.smooth_image(input_image, output_image, fwhm)
+                self.log("Smoothing completed successfully.")
+            except Exception as e:
+                self.log(f"Error during smoothing in native space:\n{e}")
+                return
+        else:
+            self.log("\nSmoothing skipped (unchecked).")
+            if os.path.exists(output_image):
+                os.remove(output_image)  # remove stale result from an earlier run
+            output_image = input_image
+        native_PET = output_image
 
         # Tissue Segmentation
         self.log("\nGM, WM, CSF segmentation in native space...")
-        input_image = os.path.join(self.var_output_path.get(), "pet_coreg_brain_smooth.nii.gz")
+        input_image = native_PET
         input_mask_GM = os.path.join(self.var_MRI_masks_folder.get(), "Mask_t1_GM_native.nii.gz")
         input_mask_WM = os.path.join(self.var_MRI_masks_folder.get(), "Mask_t1_WM_native.nii.gz")
         input_mask_CSF = os.path.join(self.var_MRI_masks_folder.get(), "Mask_t1_CSF_native.nii.gz")
@@ -316,21 +323,28 @@ class PETPanel:
             self.log(f"Error during registration of image to MNI152 space:\n{e}")
             return
 
-        # Smoothing the image in MNI space
-        self.log("\nSmoothing the image in MNI152 space...")
+        # Smoothing the image in MNI space (optional, from the checkbox)
         input_image = os.path.join(self.var_output_path.get(), "pet_coreg_brain_MNI.nii.gz")
         output_image = os.path.join(self.var_output_path.get(), "pet_coreg_brain_MNI_smooth.nii.gz")
-        fwhm = self.var_smooth_FWHM.get()
-        try:
-            ipf.smooth_image(input_image, output_image, fwhm)
-            self.log("Smoothing completed successfully.")
-        except Exception as e:
-            self.log(f"Error during smoothing in MNI space:\n{e}")
-            return
+        if do_smooth:
+            self.log("\nSmoothing the image in MNI152 space...")
+            fwhm = self.var_smooth_FWHM.get()
+            try:
+                ipf.smooth_image(input_image, output_image, fwhm)
+                self.log("Smoothing completed successfully.")
+            except Exception as e:
+                self.log(f"Error during smoothing in MNI space:\n{e}")
+                return
+        else:
+            # Remove stale result so the ROI panel's SUVR reference uses the unsmoothed PET
+            if os.path.exists(output_image):
+                os.remove(output_image)
+            output_image = input_image
+        MNI_PET = output_image
         
         # Tissue segmentation in MNI
         self.log("\nGM, WM, CSF segmentation in MNI152 space...")
-        input_PET = os.path.join(self.var_output_path.get(), "pet_coreg_brain_MNI_smooth.nii.gz")
+        input_PET = MNI_PET
         # Need to check which MRI modality was used
         if os.path.exists(os.path.join(self.var_output_path.get(), "Mask_t1_GM_MNI.nii.gz")):
             # T1 modality
